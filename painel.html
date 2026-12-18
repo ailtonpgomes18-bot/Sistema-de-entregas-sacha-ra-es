@@ -38,6 +38,8 @@ button.d{background:var(--red)}
 .ped.saiu{border-left-color:#2563eb}
 .ped.pronto{border-left-color:var(--pri)}
 #mm[hidden],#ed[hidden]{display:none!important}
+.tag{padding:2px 10px;border-radius:12px;font-size:12px;border:1px solid var(--bd);white-space:nowrap}
+.tag.ok{border-color:var(--pri);color:var(--pri)}.tag.ab{border-color:var(--amb);color:var(--amb)}.tag.x{border-color:var(--red);color:var(--red)}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:10px}
 .kpi b{display:block;font-size:24px}
 .bar{height:8px;background:var(--pri);border-radius:4px;margin-top:3px}
@@ -89,6 +91,7 @@ button.d{background:var(--red)}
     <button data-t="entregas">Entregas <span id="cnte"></span></button>
     <button data-t="cozinha">Cozinha <span id="cntc"></span></button>
     <button data-t="vendas">Vendas</button>
+    <button data-t="historico">Histórico</button>
   </div>
   <div id="t-pedidos"><div class="grid" id="lp"></div></div>
   <div id="t-mesas" hidden>
@@ -101,6 +104,14 @@ button.d{background:var(--red)}
     </div>
     <div id="det"></div>
     <div class="mesas" id="gm"></div>
+  </div>
+  <div id="t-historico" hidden>
+    <div class="row f" style="margin-bottom:10px;justify-content:flex-start;gap:8px">
+      <span class="mut">Dia:</span><input id="hd" type="date" style="width:auto;margin:0">
+    </div>
+    <div class="kpis" id="hk"></div>
+    <div class="card"><h3>Recebido por forma de pagamento</h3><div id="hp"></div></div>
+    <div id="hc"></div>
   </div>
   <div id="t-cozinha" hidden><div class="grid" id="lc"></div></div>
   <div id="t-vendas" hidden>
@@ -384,6 +395,42 @@ async function carregarVendas(){
 }
 setInterval(()=>{if(!$("app").hidden&&!$("t-vendas").hidden)carregarVendas();},60000);
 
+function estadoPg(p){
+  if(p.status==="cancelado")return["Cancelado","x"];
+  if(p.tipo==="entrega"){
+    if(p.status==="entregue")return["Entregue · "+(p.pagamento||"-"),"ok"];
+    return["Em andamento · "+(p.pagamento||"-"),"ab"];
+  }
+  if(p.fechado)return p.pagamento?["Pago · "+p.pagamento,"ok"]:["Liberada sem cobrar","x"];
+  return["Em aberto","ab"];
+}
+async function carregarHist(){
+  const ini=$("hd").value?new Date($("hd").value+"T00:00:00"):new Date();ini.setHours(0,0,0,0);
+  const fim=new Date(ini);fim.setDate(fim.getDate()+1);
+  const {data,error}=await sb.from("pedidos").select("*,itens_pedido(*,produtos(nome))").gte("criado_em",ini.toISOString()).lt("criado_em",fim.toISOString()).order("criado_em");
+  if(error){$("hc").innerHTML='<p class="mut">Erro: '+esc(error.message)+'</p>';return;}
+  const val=p=>subtotal(p)+Number(p.taxa_entrega||0);
+  const soma=a=>a.reduce((t,p)=>t+val(p),0);
+  const ativos=data.filter(p=>p.status!=="cancelado");
+  const pagos=ativos.filter(p=>estadoPg(p)[1]==="ok");
+  const abertos=ativos.filter(p=>estadoPg(p)[1]==="ab");
+  $("hk").innerHTML=[["Total do dia",money(soma(ativos))],["Recebido",money(soma(pagos))],["Em aberto",money(soma(abertos))],["Pedidos",ativos.length]]
+    .map(([t,v])=>`<div class="card kpi"><span class="mut">${t}</span><b>${v}</b></div>`).join("");
+  const pf={};pagos.forEach(p=>{const f=p.pagamento||"Outro";pf[f]=(pf[f]||0)+val(p);});
+  $("hp").innerHTML=Object.entries(pf).map(([f,v])=>`<div class="it"><span>${esc(f)}</span><b>${money(v)}</b></div>`).join("")||'<p class="mut">Nenhum pagamento registrado.</p>';
+  const gr={};
+  data.forEach(p=>{const k=p.tipo==="entrega"?"E":String(p.mesa_id);(gr[k]=gr[k]||[]).push(p);});
+  const ks=Object.keys(gr).sort((a,b)=>a==="E"?1:b==="E"?-1:numMesa(Number(a))-numMesa(Number(b)));
+  $("hc").innerHTML=ks.map(k=>{
+    const ps=gr[k],tot=soma(ps.filter(p=>p.status!=="cancelado"));
+    return `<div class="card"><div class="row"><h3>${k==="E"?"Entregas":"Mesa "+numMesa(Number(k))}</h3><b>${money(tot)}</b></div>`+
+    ps.map(p=>{const [lb,cl]=estadoPg(p);return `<div style="border-top:1px solid var(--bd);padding:8px 0">
+      <div class="row"><span class="mut">${hora(p.criado_em)} · ${esc(p.garcom)}${p.tipo==="entrega"?" · "+esc(p.cliente):""}</span><span class="tag ${cl}">${esc(lb)}</span></div>
+      ${agrupar(p.itens_pedido).map(i=>`<div class="it"><span>${i.quantidade}x ${esc(nomeI(i))}</span><span>${money(i.quantidade*i.preco_unitario)}</span></div>`).join("")}
+      ${p.tipo==="entrega"&&Number(p.taxa_entrega)?`<div class="it mut"><span>Taxa de entrega</span><span>${money(p.taxa_entrega)}</span></div>`:""}
+      <div class="it"><b>Total</b><b>${money(val(p))}</b></div></div>`}).join("")+`</div>`;
+  }).join("")||'<p class="mut">Nenhum pedido neste dia.</p>';
+}
 let edId=null,edItens=[];
 async function abrirEd(id){
   edId=id;const p=pedidos.find(x=>x.id===id);if(!p)return;
@@ -557,9 +604,13 @@ $("eprod").addEventListener("click",e=>{
 });
 document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x===b));
-  ["pedidos","mesas","entregas","cozinha","vendas"].forEach(t=>$("t-"+t).hidden=b.dataset.t!==t);
+  ["pedidos","mesas","entregas","cozinha","vendas","historico"].forEach(t=>$("t-"+t).hidden=b.dataset.t!==t);
   if(b.dataset.t==="vendas")carregarVendas();
+  if(b.dataset.t==="historico")carregarHist();
 });
+$("hd").value=new Date().toLocaleDateString("sv-SE");
+$("hd").onchange=carregarHist;
+setInterval(()=>{if(!$("app").hidden&&!$("t-historico").hidden)carregarHist();},60000);
 let bt=null;
 async function buscaCliente(){
   const tel=$("et").value.replace(/\D/g,"");if(tel.length<10){$("cli").textContent="";return;}
